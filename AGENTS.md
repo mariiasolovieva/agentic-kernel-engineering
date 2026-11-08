@@ -37,3 +37,16 @@ Understand how to encode the local environment of Li atoms in graphite anodes us
 - Read and output the contents of `.env` and other files with keys.
 - Execute `git push`, `rm -rf`, `sudo` without confirmation.
 - Run calculations on a cluster or HPC.
+
+## Verification (HW2 verifier)
+
+One command to run the verifier (computational direction):
+
+    python -m pytest tests/ -q
+
+Expected output: `28 passed'. It covers SOAP encoding (constant length,
+permutation invariance, self-similarity), kernels (symmetry, PD,
+composition, hybrid limits), GPR (sin(x) recovery, variance compression,
+marginal likelihood), acquisition functions (EI/PI/UCB vs. manual calculation),
+BO-loop (minimum search on a 2D quadratic function, monotony best_so_far,
+final recommendation = argmin).

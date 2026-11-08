@@ -1,0 +1,23 @@
+#!/bin/bash
+#SBATCH -J evaluate_Li1_loo_cv
+#SBATCH -N 1
+#SBATCH -n 16
+#SBATCH -o /home/m.solovieva/projects/bayesian_optimization/Li_graphite/test5_loo_cv/sbatch.out
+#SBATCH -e /home/m.solovieva/projects/bayesian_optimization/Li_graphite/test5_loo_cv/sbatch.err
+#SBATCH -p regular
+
+cd /home/m.solovieva/projects/bayesian_optimization/Li_graphite/test5_loo_cv
+
+source /etc/profile.d/modules.sh
+module load devtools/mpi/mpich/4.2.1/gcc/11.2
+module load devtools/math/mkl/2024.1.0.695
+module load q-ch/vasp/5.4.4_mpich_mkl
+
+export VASP_PP_PATH="/home/m.solovieva/projects/bayesian_optimization/Li_graphite/test5_loo_cv/potcars"
+export ASE_VASP_COMMAND="srun vasp_std"
+
+touch RUNNING
+
+python evaluate_kernel.py
+
+rm RUNNING

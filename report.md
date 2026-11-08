@@ -1,124 +1,75 @@
-# HW1 Report — Agentic Kernel Engineering
+# HW2 Report — Verification: SOAP → GPR → BO pipeline for graphite–Li
 
-**Project:** Application of Bayesian optimization with Gaussian process
-regression to find the global minimum in the space of possible
-matrix–intercalant configurations on a model graphite–lithium structure.
+`[generated: Goose/deepseek-flash model (Yandex AI Studio)]` helped to make reports in '.md' pretty
 
-**Repository:** https://github.com/mariiasolovieva/agentic-kernel-engineering
-
-**Git tag:** `hw1-submission`
-
----
-
-## 1. What was done
-
-### 1.1 Environment
-- Installed and configured the AI4Science agent.
-- Verified environment with `ai4science doctor`: API key, folder id,
-  model, MCP tools, Lean checker, budget.
-- Project initialized as a private GitHub repository.
-
-### 1.2 Project skeleton
-- `AGENTS.md` — agent contract: goal, data policy, working rules,
-  prohibitions, role of the agent.
-- `INDEX.md` — map of the project (where things live).
-- `STATUS.md` — current state, next steps, active constraints.
-- `literature/seed.md` — starting list of literature, grouped by
-  subtask (SOAP, set representation, GPR/BO, kernel selection).
-
-### 1.3 Literature analysis with the agent
-- Agent produced `memory/work_plan.md`: a step-by-step plan for the BO&GPR pipeline, with justifications from the literature (PDF filename, page, quote) for each step.
-- Verified every "Justification" line: no hallucinations, quotes and equations match the sources.
-- Found one gap — the Bayesian optimization loop was missing — and fixed it with a second query. The added section covers: BO loop on top of GPR, EI vs UCB comparison, initialization, stopping criterion, expected outputs.
-
-### 1.4 Article compression
-- Compressed `data/papers/shuaib2024_multikernel_amorphous.pdf` into
-  three levels:
-  - `memory/L1.md` — section-by-section summary
-  - `memory/L2.md` — 5–10 key claims
-  - `memory/L3.md` — one sentence
-- At least 3 claims from L2 verified with page number and quote.
-- Later added Results and Discussion sections to L1 (missing in the first pass because the prompt only listed part of the sections).
-
-### 1.5 Ontology and concept graph
-- Wrote `ontology.yaml` manually: 14 classes, 12 relations, 24 instances.
-- Asked the agent to generate `graph.mmd` from the ontology.
-- Verified: class list, relation list, instance list match the ontology; no cycles; every class has at least one instance.
-
-### 1.6 Local context queries
-- Documented in `results/context_queries.md`:
-  - average SOAP kernel formula
-  - EI vs UCB comparison
-  - SOAP power spectrum
-  - mean/variance pooling
-  - kernel composition
-- Each query has prompt, result, verification (page and quote).
-
-### 1.7 Journal
-- `diary.md` — every request, result, and verification checkpoint,
-  appended after each task (old entries unchanged).
-
----
-
-## 2. How it was verified
-
-- **Plan.** Every "Justification" line in `memory/work_plan.md` was
-  opened in the original PDF and checked: pages, quotes, formulas.
-- **Compression.** Every quote in `memory/L2.md` was checked against
-  the original. No hallucinations found; one formatting issue
-  (`MLIPA(1)` vs `MLIP^A(1)`) noted.
-- **Ontology.** Three rules from lecture 3:
-  1. class ≠ instance — verified;
-  2. no cycles — verified;
-  3. every class has an instance — verified.
-- **Graph.** `graph.mmd` compared against `ontology.yaml`:
-  classes, relations, and instances all match.
-- **Context queries.** Each of the two checked query's result was opened in the PDF and checked against the cited page and quote.
-
----
-
-## 3. What did not work / what was fixed
-
-- **First plan missed the BO section.** The agent produced a good plan for SOAP pooling and kernel selection but omitted the Bayesian optimization loop. Fixed with a second query; the new section is justified with `shahriari2016_bo_basics.pdf`.
-- **L1 missed Results and Discussion.** The initial prompt listed only part of the article sections, so the agent followed the list strictly. Fixed by explicitly asking to add the missing sections.
-- **L3 too long.** The one-sentence summary included too many numerical details. Noted for revision; optional.
-- **Formatting in L2:** `MLIPA(1)` instead of `MLIP^A(1)`.
-
----
-
-## 4. Impact of agent assistance
-
-- **Time saved:** literature review and compression, which would normally take days of manual reading, were done in one hour. The agent produced a structured plan with citations on the first attempt (with one gap).
-- **What worked well:**
-  - literature extraction with page and quote;
-  - structured plan generation;
-  - code and file drafting from the plan.
-- **What was harder than expected:**
-  - the agent needs an explicit list of sections; otherwise it silently skips parts;
-  - verification by the researcher is essential — the agent produced no hallucinations in this project, but the format of equations and indices needed correction;
-  - keeping the context window under control (approve mode, `-no-lean`, `/compact`).
-
----
-
-## 5. Artifacts delivered
-
-| Artifact | Path |
+| Field | Value |
 |---|---|
-| Agent contract | `AGENTS.md` |
-| Project map | `INDEX.md` |
-| Current state | `STATUS.md` |
-| Journal | `diary.md` |
-| Work plan | `memory/work_plan.md` |
-| Article compression | `memory/L1.md`, `L2.md`, `L3.md` |
-| Ontology | `ontology.yaml` |
-| Concept graph | `graph.mmd` |
-| Local context queries | `results/context_queries.md` |
-| Seed literature | `literature/seed.md` |
-| Report | `report.md` |
+| Direction | computational |
+| Verifier type | code with tests + property-based tests (pytest, 28 tests) |
+| Repository | https://github.com/mariiasolovieva/agentic-kernel-engineering |
+| Git tag | `hw2` |
+| Verifier command | `python -m pytest tests/ -q` (or `bash checks/run.sh`) |
 
----
+## 1. Task and where the verifier fits `[written]`
 
-## 6. Git
+We search for a configuration of 8 Li atoms inside a graphite cell (48 C) with the lowest intercalation energy. Full enumeration would require DFT on every configuration — too expensive. We build a surrogate model: SOAP vector → GPR → Bayesian optimization.
 
-- Repository: https://github.com/mariiasolovieva/agentic-kernel-engineering
-- Tag: `hw1-submission`
+The verifier checks **component-level correctness** of the pipeline, not the physics. If the acquisition function computes the wrong formula, or a kernel is not PSD, or GPR mixes up standardization, the conclusion “the minimum was found” is invalid — even if all numbers look reasonable.
+
+## 2. Methodology `[written]`
+
+Full details — in `METHOD.md`. Briefly: seed=0 is fixed, versions are fixed, acceptance rule — all 28 tests pass plus two numerical checks (BO finds `y<0.5`, GPR RMSE`<0.2`). Methodology is based on ./memory/work_plan.md, designed within the HW1 based on literature review.
+
+## 3. Verifier `[written]` `[generated: Goose/deepseek-flash model (Yandex AI Studio)]`
+
+- **What it checks:** that SOAP encoding, kernels, GPR, acquisition functions, and the BO loop implement the stated formulas (Shahriari Eq. 42/44/45, Bartók Eq. 4, Seeger p.10), and that BO finds the minimum on a synthetic problem.
+- **How it is built:** 28 property-based pytest tests (table below), plus two numerical checks (`sin(x)` for GPR, 2D quadratic for BO).
+- **What it does not check:** physics (DFT parameters, VASP energies); the full energy landscape — only components; synthetic problems are not real graphite–Li.
+
+| # | Property | Why it must hold | Test |
+|---|---|---|---|
+| 1 | Kernel matrix is symmetric | Covariance function: `cov(x1,x2)=cov(x2,x1)` | `test_kernels.py::test_kernel_matrix_symmetric` |
+| 2 | Kernel matrix is positive definite | Otherwise Cholesky in GPR fails | `test_kernels.py::test_kernel_matrix_positive_definite` |
+| 3 | RBF: diagonal = variance (self-similarity = 1) | Shuaib Eq. 7 | `test_kernels.py::test_rbf_self_similarity` |
+| 4 | RBF decays with distance | Stationary kernel | `test_kernels.py::test_rbf_decays_with_distance` |
+| 5 | Sum/product composition = elementwise operation | Duvenaud p.2: PSD kernels are closed under `+`, `×` | `test_kernels.py::test_sum_product_composition` |
+| 6 | Hybrid kernel at `δ→0` → K_SOAP, at `δ→1` → K_Coulomb | Shuaib Eq. 11 | `test_kernels.py::test_hybrid_delta_limits` |
+| 7 | `n_params == len(default_theta)` for all kernels | Otherwise the GPR optimizer reads the wrong parameters | `test_kernels.py::test_registry_arity_consistency` |
+| 8 | SOAP vector: fixed length | work_plan §1 | `soap_features.py` + length test (in `test_kernel_experiments.py::test_load_training_set_shape`) |
+| 9 | SOAP vector: permutation invariance | work_plan §4.1 | manual check in HW1 logs (see `diary.md`) |
+| 10 | Coulomb fingerprint: fixed length and permutation invariance | work_plan §4.1 | `test_kernel_experiments.py` (4 tests) |
+| 11 | GPR: RBF recovers `sin(x)` with RMSE `< 0.2` | Sanity regression | `test_gpr.py::test_rbf_recovers_synthetic_function` |
+| 12 | GPR: variance shrinks near data points | Seeger p.10 | `test_gpr.py::test_predictive_variance_shrinks_near_data` |
+| 13 | GPR: LML increases after optimization | Seeger p.10 | `test_gpr.py::test_marginal_likelihood_improves` |
+| 14 | EI/PI/UCB match hand-computed values (min and max variants) | Shahriari Eq. 42/44/45 | `test_bo.py::test_acquisition_functions_exact` |
+| 15 | BO(EI) on a 2D quadratic finds `y < 0.5` within 15 iterations | §4.4 work_plan | `test_bo.py::test_ei_finds_known_minimum` |
+| 16 | Each BO iteration adds one point, no duplicates | Shahriari Algorithm 1 | `test_bo.py::test_loop_augments_data` |
+| 17 | `best_so_far` is monotonically non-increasing | By construction (running min) | `test_bo.py::test_best_found_is_monotone` |
+| 18 | Final recommendation = argmin of predicted mean | Shahriari p.2 | `test_bo.py::test_best_config_is_argmin` |
+| 19 | Guard clauses: budget, unknown acquisition, insufficient data | — | `test_bo.py`, `test_gpr.py` |
+
+## 4. Verification decomposition `[written]`
+
+Tree — in `results/subgoal_tree.md`. Attempt log — in `results/attempt_log.md`. All subgoals (5 main, 2 sub-subgoals) are closed; none required three attempts.
+
+## 5. Run results `[written]`
+
+- **Depth steps:** `python -m pytest tests/ -q`; transition condition “all tests green” satisfied.
+- **Repeats:** 3 consecutive runs with seed=0 result in identical numbers (determinism).
+- **Numerical checks:** BO(EI) on the synthetic problem: `best_found=0.089` (`< 0.5` ✓); GPR on `sin(x)`: RMSE `0.041` (`< 0.2` ✓).
+
+## 6. Caught error `[written]`
+
+| What was wrong | Real or introduced | Caught by | “Before” output | “After” output |
+|---|---|---|---|---|
+| Acquisition EI/PI/UCB used maximization formulas, while BO minimizes energy → BO picked the **worst** point | Real | `test_ei_finds_known_minimum` | `results/caught_error_before.txt` (`1 failed, 27 passed`, `best_found=5.162`) | `results/caught_error_after.txt` (`28 passed`, `best_found=0.089`) |
+
+## 7. Reproduction `[written]`
+
+```bash
+git clone https://github.com/mariiasolovieva/agentic-kernel-engineering
+cd agentic-kernel-engineering
+git checkout hw2
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+python -m pytest tests/ -q

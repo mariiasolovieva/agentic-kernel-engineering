@@ -1,0 +1,36 @@
+#!/bin/bash
+#SBATCH -J active_learning_battle
+#SBATCH -N 1
+#SBATCH -n 16
+#SBATCH -o /home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle/sbatch.out
+#SBATCH -e /home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle/sbatch.err
+#SBATCH -p regular
+
+cd /home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle
+
+source /etc/profile.d/modules.sh
+module load devtools/mpi/mpich/4.2.1/gcc/11.2
+module load devtools/math/mkl/2024.1.0.695
+module load q-ch/vasp/5.4.4_mpich_mkl
+
+export VASP_PP_PATH="/home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle/potcars"
+export ASE_VASP_COMMAND="srun vasp_std"
+
+touch RUNNING
+
+# Battle active-learning loop: generate new Li configurations, evaluate with
+# VASP, and refit the GPR surrogate on the augmented training set.
+# host_energy and int_atom_energy must be set to the actual reference values
+# (energy of the bare C host and of one isolated Li atom, in eV).
+python src/active_learning_battle.py \
+    --training-csv results/training_set.csv \
+    --kernel RBF \
+    --n-iterations 10 \
+    --n-candidates 500 \
+    --rmin 1.45 \
+    --rmin-insrt 1.34 \
+    --host-energy -100.0 \
+    --int-atom-energy -1.0 \
+    --seed 42
+
+rm RUNNING
