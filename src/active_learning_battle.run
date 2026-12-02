@@ -8,10 +8,20 @@
 
 cd /home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle
 
+# Clear any PYTHONPATH/PYTHONHOME pointing at Intel Python 3.6 (breaks conda).
+unset PYTHONPATH PYTHONHOME
+
 source /etc/profile.d/modules.sh
 module load devtools/mpi/mpich/4.2.1/gcc/11.2
 module load devtools/math/mkl/2024.1.0.695
 module load q-ch/vasp/5.4.4_mpich_mkl
+
+# module load may re-set PYTHONPATH/PYTHONHOME; clear them again before python.
+unset PYTHONPATH PYTHONHOME
+
+# Activate the conda env (non-interactive session needs explicit source).
+source /home/m.solovieva/miniconda3/etc/profile.d/conda.sh
+conda activate bo_env
 
 export VASP_PP_PATH="/home/m.solovieva/projects/bayesian_optimization/Li_graphite/active_learning_battle/potcars"
 export ASE_VASP_COMMAND="srun vasp_std"
@@ -22,7 +32,7 @@ touch RUNNING
 # VASP, and refit the GPR surrogate on the augmented training set.
 # host_energy and int_atom_energy must be set to the actual reference values
 # (energy of the bare C host and of one isolated Li atom, in eV).
-python src/active_learning_battle.py \
+python3 src/active_learning_battle.py \
     --training-csv results/training_set.csv \
     --kernel RBF \
     --n-iterations 10 \

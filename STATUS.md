@@ -40,6 +40,63 @@
   set; the battle loop logic (GPR scoring, EI selection, POSCAR writing,
   y_new, training-set growth) runs end-to-end with a dummy VASP calculator.
 
+## Paper draft (in progress)
+- Created `paper/lib.bib` with 9 references (Bartók, Behler, Shahriari, Seeger,
+  Shuaib, Duvenaud, Xie, Corso, Lei).
+- Filled `paper/template.tex` sections: Title, Abstract, Introduction,
+  Computational methods (SOAP descriptor, GPR, BO loop), Methodology/Problem
+  statement. ML-methodology only, no VASP/DFT content yet.
+- Added `lei2016_lmkl` to `lib.bib` (Localized Multiple Kernel Learning) to
+  justify kernel combination in the Introduction.
+- Filled the "preparatory" sections (Abstract, Introduction with literature
+  review, Computational methods, Methodology/Problem statement) describing the
+  production ("battle") active-learning loop: candidate generation in the cell,
+  average-SOAP encoding, EI acquisition in descriptor space, DFT (VASP)
+  evaluation, intercalation energy y = (E_tot - E_host - n*E_int)/n, data
+  augmentation, refit. All 9 \cite keys in template.tex match lib.bib keys.
+- Experiments/results sections intentionally left empty (to be filled after
+  user runs experiments).
+- pdflatex not installed on this machine — compilation not verified locally.
+
+## Paper draft — completed for course submission (2026-11-22)
+- `results/` copied to `results_paper/`; all new artifacts go there, original untouched.
+- `src/make_paper_figures.py` → `results_paper/figures/`: `fig_soap.pdf`
+  (Li environment + per-atom 8×144 + pooled 25×144), `fig_dataset.pdf`
+  (PCA coloured by y with duplicates circled + pairwise distance matrix),
+  `fig_best_config.pdf` (48 C + 8 Li, two views).
+- `paper/template.tex` now has: Fig. 1 in §2.1; §4 Results (Table 1 dataset
+  summary, §4.1 dataset analysis, §4.2 closed-loop mechanics check with lookup
+  oracle, Figs. 2–3); §5 Discussion (Table 2 — 8 kernels compared by inductive
+  bias / typical use / relevance, no empirical ranking; §5.2 Limitations);
+  §6 Conclusion; §7 Data and code availability. Abstract and Intro roadmap updated.
+- Kernel comparison is deliberately textual only: 25 structures / 18 distinct
+  energies cannot discriminate models. No σ discussion in the paper.
+- Lint passed: environments balanced, braces balanced, 9/9 cite keys, 3/3 figures.
+- NOT compiled: no LaTeX on this machine. User compiles and checks.
+
+## Submission version (AI4Science-YSDA 2026 template, 2026-11-22)
+- `paper/paper_ai4science.tex` — anonymised version for submission
+  (`\usepackage{ai4science_ysda2026}`, no options): line numbers, authors and
+  affiliations hidden, no URLs in the text.
+- `ai4science_ysda2026.sty` / `.bst` copied into `paper/`; bibliography via
+  `\bibliography{lib}` + `\bibliographystyle{ai4science_ysda2026}`.
+- Main text compressed 3355 -> 2457 words; estimated ~3.9 pages incl. floats
+  (limit 4, references and the AI-usage section excluded).
+- Mandatory `aiusage` section added (6 rows); `Data and code availability`
+  without repository URL.
+- Old REVTeX `paper/template.tex` kept unchanged.
+- NOT compiled: no LaTeX locally. Check page count and Table 2 height on build.
+
+## to_cluster (battle loop deployment)
+- Created `to_cluster/` with everything the battle active-learning loop needs
+  on a cluster with VASP: `src/` (7 Python modules), `results/training_set.csv`
+  (25×144 SOAP vectors + energies), `data/structures/CONTCAR_conf0` (host C
+  sublattice source), `active_learning_battle.run` (SLURM), `README.md`.
+- Smoke-tested from `to_cluster/`: training set loads (25×144), host extracted
+  from CONTCAR_conf0 (48 C atoms), RBF kernel selected, N_LI=8. OK.
+- User must fill in on the cluster: POTCARs (`potcars/`), `--host-energy` and
+  `--int-atom-energy` reference values, SLURM paths, VASP module names.
+
 ## Next
 - (optional) run the battle loop on a cluster with real VASP (needs host_energy
   and int_atom_energy reference values).

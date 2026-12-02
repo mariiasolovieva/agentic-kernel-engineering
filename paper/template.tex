@@ -1,0 +1,606 @@
+\documentclass[aps,prb,10pt,twocolumn,superscriptaddress,longbibliography]{revtex4-2}
+
+\usepackage[english]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage[unicode,hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{indentfirst}
+\usepackage{setspace}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[version=4]{mhchem}
+\usepackage{booktabs} 
+\usepackage{multirow}
+\usepackage{bibunits}
+\renewcommand{\refname}{REFERENCES}
+
+\usepackage{hyperref}
+\usepackage{url}
+
+\hypersetup{
+    citecolor=blue,
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,      
+    urlcolor=cyan,
+    }
+
+\usepackage[capitalize]{cleveref} 
+
+\graphicspath{{../results_paper/figures/}{results_paper/figures/}}
+
+\begin{document}
+
+\title{Bayesian optimization for the global minimum search in matrix--intercalant configuration space: a SOAP-based approach demonstrated on a model graphite--lithium system}
+
+\author{Maria A. Solovieva}
+\altaffiliation{Corresponding author: maria.solovieva@skoltech.ru}
+\affiliation{Skolkovo Institute of Science and Technology, 121205 Moscow, Russia}
+\affiliation{Yandex School of Data Analysis, 119021 Moscow, Russia}
+
+\date{\today}
+
+\begin{abstract}
+We study the problem of finding the lowest-energy configurations of $n$ atoms
+intercalated into a host matrix, formulated as a global-optimization problem
+over the space of possible matrix--intercalant configurations. Because each
+configuration is an unordered set of atomic positions, we encode it with a
+fixed-length descriptor built from the Smooth Overlap of Atomic Positions
+(SOAP) power spectrum averaged over the intercalant atoms, which makes the
+representation invariant to atom ordering and independent of the number of
+intercalated atoms. A Gaussian process regression (GPR) surrogate is trained
+on these descriptors against intercalation energies, and Bayesian optimization
+(BO) with an expected-improvement acquisition is used to propose new
+configurations. We describe the methodology for the production ("battle")
+setting, in which candidate configurations are generated in the simulation
+cell, scored in descriptor space, and evaluated with density-functional theory
+(DFT). The approach is demonstrated on a model graphite--lithium system with
+eight Li atoms per cell. The DFT stage of the production loop is specified but
+not executed in this work: the pipeline is validated at the component level by
+a suite of unit tests covering descriptor invariance, kernel properties, GPR
+training, acquisition functions, and the BO loop, and the closed-loop mechanics
+are exercised with a lookup oracle on the provided training set.
+\end{abstract}
+
+\maketitle
+
+\begin{bibunit}[apsrev4-2]
+
+\section{Introduction}
+
+The intercalation of guest atoms into a host matrix is central to many
+energy-storage and functional materials, most notably lithium intercalation
+into graphite anodes of rechargeable batteries. The equilibrium and kinetic
+properties of such systems are governed by the relative stability of the many
+possible arrangements of the intercalated atoms, and identifying the
+lowest-energy configuration is a prerequisite for predicting the operating
+voltage, staging behavior, and capacity of the electrode
+\cite{shahriari2016_bo}. Because the number of distinct configurations grows
+rapidly with the number of intercalated atoms, an exhaustive enumeration is
+intractable, and one must resort to a global-optimization strategy that
+explores the configuration space as efficiently as possible.
+
+A natural framework for this task is Bayesian optimization (BO), a sequential
+strategy for global optimization of expensive black-box functions
+\cite{shahriari2016_bo}. BO builds a probabilistic surrogate model of the
+objective and uses an acquisition function to trade off exploration and
+exploitation when choosing the next query point. When the objective is the
+energy of an atomic configuration evaluated by density-functional theory
+(DFT), each query is expensive, which is precisely the regime in which BO is
+designed to excel. The surrogate model is typically a Gaussian process
+regression (GPR), which provides both a predictive mean and an uncertainty
+estimate at any input \cite{seeger2004_gpr}.
+
+A central difficulty is that a configuration of intercalated atoms is an
+unordered set of atomic positions, and the number of atoms may vary between
+configurations. Gaussian processes operate on fixed-length feature vectors,
+so the configuration must be mapped to a representation of constant dimension
+that is invariant to the ordering of the atoms. A widely used class of local
+descriptors is the Smooth Overlap of Atomic Positions (SOAP) representation
+\cite{bartok2013_soap}, which encodes the local chemical environment of an
+atom by a rotationally and permutationally invariant power spectrum. Related
+atom-centered descriptors, such as Behler--Parrinello symmetry functions
+\cite{behler2011_acsf}, share the same invariance properties and are standard
+building blocks of machine-learned interatomic potentials.
+
+To obtain a single fixed-length vector for a whole configuration, the
+per-atom descriptors must be pooled. Statistical pooling operators, such as
+the mean, are a standard way to turn a set of per-element vectors into a
+fixed-length summary \cite{xie2025_setfunction,corso2020_pna}. In the context
+of chemical similarity, Shuaib \emph{et al.} use the average SOAP fingerprint
+over all atom environments in a structure to define a similarity kernel
+between configurations \cite{shuaib2025_multikernel}. This average-SOAP
+encoding is exactly the representation we adopt: it is fixed-length regardless
+of the number of intercalated atoms and is invariant to atom ordering.
+
+The choice of the covariance kernel is a key modeling decision in GPR, since
+the kernel determines the inductive bias of the surrogate
+\cite{duvenaud2013_composition}. Positive semidefinite kernels are closed
+under addition and multiplication, which allows compositional kernels to be
+built from simple base kernels \cite{duvenaud2013_composition}. In disordered
+and amorphous systems, Shuaib \emph{et al.} combine short- and long-range
+descriptors in a single hybrid kernel \cite{shuaib2025_multikernel}, and
+multiple-kernel learning provides a convex framework for combining kernels
+\cite{lei2016_lmkl}. We therefore compare several base and compositional
+kernels on the pooled SOAP descriptors.
+
+In this work we formulate the search for the lowest-energy
+matrix--intercalant configuration as a BO problem over a fixed-length
+average-SOAP descriptor space, and describe the methodology for the
+production ("battle") setting in which candidate configurations are generated
+in the simulation cell, scored with the GPR surrogate, and evaluated with
+DFT. The pipeline is demonstrated on a model graphite--lithium system with
+eight Li atoms per cell. The remainder of the paper is organized as follows.
+Section~\ref{sec:methods} describes the computational methods, including the
+SOAP descriptor, the GPR surrogate, and the BO loop. Section~\ref{sec:method}
+states the problem and details the production active-learning procedure.
+Section~\ref{sec:results} characterises the training set and reports the
+closed-loop mechanics check, Section~\ref{sec:discussion} discusses the choice
+of the covariance kernel and the scope of the present results, and
+Section~\ref{sec:conclusion} concludes.
+
+\section{Computational methods}
+\label{sec:methods}
+
+\subsection{SOAP descriptor and statistical pooling}
+
+The local environment of each intercalated Li atom is encoded with the SOAP
+power spectrum \cite{bartok2013_soap}. For an atom $i$, the SOAP descriptor
+$\mathbf{p}_i$ is a vector of rotationally invariant coefficients obtained by
+expanding the local atomic density around $i$ in a basis of radial functions
+and spherical harmonics and taking the power spectrum. The descriptor is
+continuous and differentiable with respect to atomic positions, and its
+dimension is independent of the number of neighbors \cite{bartok2013_soap}.
+
+Because a configuration is an unordered set of atoms, we pool the per-atom
+descriptors into a single fixed-length vector by averaging over the
+intercalant atoms,
+\begin{equation}
+  \mathbf{x}(A) \;=\; \frac{1}{N_A}\sum_{i=1}^{N_A} \mathbf{p}_i,
+  \label{eq:avgsoap}
+\end{equation}
+where $N_A$ is the number of Li atoms in configuration $A$. This is the
+average-SOAP fingerprint used by Shuaib \emph{et al.} to define a similarity
+kernel between structures \cite{shuaib2025_multikernel}. The pooled vector is
+invariant to the ordering of the atoms and has a fixed length regardless of
+$N_A$, which makes it suitable as input to a Gaussian process. In our model
+system all configurations contain the same number of Li atoms ($N_A=8$), but
+the encoding generalizes to variable atom counts.
+
+The SOAP descriptor is computed with the DScribe library using species
+$\{\mathrm{C},\mathrm{Li}\}$, a
+radial cutoff $r_{\mathrm{cut}}=5.0$~\AA, and radial and angular orders
+$n_{\max}=4$ and $l_{\max}=3$, yielding a $144$-dimensional per-atom vector
+that is averaged over the Li atoms. The resulting pooled vectors form the
+feature matrix $\mathbf{X}$ used for GPR training.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_soap}
+  \caption{Construction of the average-SOAP descriptor, computed for the
+  provided structures. (a) Local environment of one Li atom in
+  \texttt{CONTCAR\_conf0}: all C and Li atoms within
+  $r_{\mathrm{cut}}=5.0$~\AA{} are shown, projected onto the plane of largest
+  variance of their relative position vectors; the dashed circle marks the
+  cutoff. (b) Per-atom SOAP power spectra $\mathbf{p}_i$ of the eight Li atoms
+  of the same structure ($8\times144$ matrix). (c) Pooled vectors
+  $\mathbf{x}(A)$ of Eq.~\eqref{eq:avgsoap} for all 25 structures, with rows
+  sorted by intercalation energy $y$. The pooling step reduces the
+  variable-size set of per-atom descriptors to a single fixed-length row,
+  which is the input of the Gaussian process.}
+  \label{fig:soap}
+\end{figure*}
+
+\subsection{Gaussian process regression}
+
+The surrogate model is a Gaussian process regression
+\cite{seeger2004_gpr}. Given training inputs $\mathbf{X}$ and targets
+$\mathbf{y}$ (intercalation energies), the predictive distribution at a new
+point $\mathbf{x}_*$ is Gaussian with mean and variance
+\begin{equation}
+  \mu(\mathbf{x}_*) = \mathbf{k}_*^\top \mathbf{K}^{-1} \mathbf{y},
+  \qquad
+  \sigma^2(\mathbf{x}_*) = k(\mathbf{x}_*,\mathbf{x}_*)
+    - \mathbf{k}_*^\top \mathbf{K}^{-1} \mathbf{k}_*,
+  \label{eq:gpr}
+\end{equation}
+where $\mathbf{K}$ is the covariance matrix with entries
+$K_{ij}=k(\mathbf{x}_i,\mathbf{x}_j)+\sigma_n^2\delta_{ij}$ and
+$\mathbf{k}_*$ is the vector of covariances between the training points and
+$\mathbf{x}_*$. The kernel hyperparameters and the noise variance
+$\sigma_n^2$ are optimized by maximizing the log marginal likelihood
+\cite{seeger2004_gpr}, using multiple random restarts to avoid local optima.
+Features and targets are standardized before fitting for numerical stability.
+
+\subsection{Kernels}
+
+We compare several covariance kernels on the pooled descriptors
+\cite{duvenaud2013_composition}: the squared-exponential (RBF) kernel, the
+Mat\'ern kernels with smoothness $\nu=3/2$ and $5/2$, the linear
+(dot-product) kernel, and the rational-quadratic kernel. Because positive
+semidefinite kernels are closed under addition and multiplication
+\cite{duvenaud2013_composition}, we also consider the compositional kernels
+$\mathrm{RBF}+\mathrm{Linear}$ and $\mathrm{RBF}\times\mathrm{Linear}$.
+Finally, motivated by the disordered-setting hybrid kernel of Shuaib
+\emph{et al.} \cite{shuaib2025_multikernel}, we include a hybrid kernel that
+combines a SOAP-based kernel with a Coulomb-matrix-based kernel,
+\begin{equation}
+  K_{\mathrm{hybrid}} = (1-\delta)\,K_{\mathrm{SOAP}} + \delta\,K_{\mathrm{Coulomb}},
+  \label{eq:hybrid}
+\end{equation}
+with the mixing weight $\delta\in[0,1]$ learned from data. The Coulomb
+fingerprint of a structure is the sorted spectrum of its Coulomb matrix,
+padded or truncated to a fixed dimension, which is permutation invariant and
+fixed-length.
+
+\subsection{Bayesian optimization loop}
+
+The BO loop follows the standard sequential procedure
+\cite{shahriari2016_bo}: at each iteration the acquisition function is
+maximized over the candidate set, the objective is evaluated at the chosen
+point, the data are augmented, and the surrogate is refitted. We use the
+expected-improvement (EI) acquisition
+\cite{shahriari2016_bo},
+\begin{equation}
+  \alpha_{\mathrm{EI}}(\mathbf{x}) =
+    \bigl(\tau - \mu(\mathbf{x})\bigr)\Phi\!\left(\frac{\tau-\mu(\mathbf{x})}{\sigma(\mathbf{x})}\right)
+    + \sigma(\mathbf{x})\,\varphi\!\left(\frac{\tau-\mu(\mathbf{x})}{\sigma(\mathbf{x})}\right),
+  \label{eq:ei}
+\end{equation}
+where $\tau$ is the best observed energy, $\Phi$ is the standard normal CDF,
+and $\varphi$ is the standard normal PDF. EI incorporates the amount of
+improvement rather than only its probability and works well with the adaptive
+target $\tau$ set to the best observed value \cite{shahriari2016_bo}. We also
+compare against probability-of-improvement (PI) and upper-confidence-bound
+(UCB) acquisitions \cite{shahriari2016_bo}. The loop is stopped after a fixed
+evaluation budget, and the final recommendation is the configuration with the
+lowest predicted mean energy \cite{shahriari2016_bo}.
+
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Problem statement}
+
+We consider a host matrix (graphite) into which $n$ lithium atoms are
+intercalated. A configuration is specified by the set of Li positions
+$\{\mathbf{r}_1,\dots,\mathbf{r}_n\}$ in the simulation cell. The objective
+is the intercalation energy per inserted atom,
+\begin{equation}
+  y = \frac{E_{\mathrm{tot}} - E_{\mathrm{host}} - n\,E_{\mathrm{int}}}{n},
+  \label{eq:y}
+\end{equation}
+where $E_{\mathrm{tot}}$ is the total DFT energy of the intercalated
+structure, $E_{\mathrm{host}}$ is the energy of the bare host sublattice, and
+$E_{\mathrm{int}}$ is the reference energy of one isolated Li atom. The goal
+is to find the configuration that minimizes $y$ over the space of all
+admissible configurations, subject to physical distance constraints: every Li
+atom must be farther than $r_{\min}$ from every host atom, and any pair of Li
+atoms must be farther than $r_{\min,\mathrm{insrt}}$ from each other.
+
+Because the configuration is an unordered set of positions, we do not
+optimize directly in coordinate space. Instead, each configuration is mapped
+to its average-SOAP vector \eqref{eq:avgsoap}, and the GPR surrogate is
+trained on these fixed-length descriptors against the intercalation energies
+\eqref{eq:y}. The BO loop then operates in descriptor space, which is
+well-suited to the GPR surrogate.
+
+\subsection{Production ("battle") active-learning loop}
+
+In the production setting, new configurations are not drawn from a fixed
+dataset but are generated on the fly and evaluated with DFT. The loop proceeds
+as follows.
+
+\begin{enumerate}
+  \item \textbf{Initial surrogate.} The GPR is trained on the provided
+        training set of pooled SOAP vectors and intercalation energies.
+  \item \textbf{Candidate generation.} A pool of candidate Li configurations
+        is sampled by drawing random fractional coordinates in the cell and
+        filtering them by the distance constraints $r_{\min}$ and
+        $r_{\min,\mathrm{insrt}}$. Each candidate is encoded with the
+        average-SOAP vector \eqref{eq:avgsoap}.
+  \item \textbf{Acquisition.} The candidates are scored with the EI
+        acquisition \eqref{eq:ei} using the GPR surrogate in descriptor
+        space, and the candidate with the highest acquisition value is
+        selected.
+  \item \textbf{DFT evaluation.} The selected configuration is written to a
+        POSCAR file and its total energy $E_{\mathrm{tot}}$ is computed with
+        DFT (VASP). The intercalation energy $y$ is obtained from
+        \eqref{eq:y}.
+  \item \textbf{Data augmentation.} The candidate's SOAP vector and its
+        energy $y$ are appended to the training set, the best energy seen so
+        far is updated, and the GPR is refitted.
+  \item \textbf{Repeat.} Steps 2--5 are repeated for a fixed number of
+        iterations (the evaluation budget).
+\end{enumerate}
+
+The loop is a direct adaptation of the sequential BO procedure of Shahriari
+\emph{et al.} \cite{shahriari2016_bo} to the descriptor-space setting. The
+key difference from a dataset-based loop is that the candidate pool is
+regenerated at every iteration from the simulation cell, so the acquisition
+can propose genuinely new configurations rather than re-ranking the training
+set. The output of the loop is a table of queried configurations with their
+predicted mean, predictive variance, acquisition value, and true energy, a
+convergence trace of the best-found energy versus iteration, and the
+best-configuration artifact (the configuration with the lowest predicted mean
+energy at the end of the budget).
+
+\subsection{Verification}
+
+Because the pipeline is intended to be run with expensive DFT evaluations, we
+verify each component locally before any physics. A suite of unit tests
+checks that (i) the average-SOAP encoding has constant length, is invariant
+to atom ordering, and gives self-similarity one; (ii) the kernel matrices are
+symmetric and positive definite; (iii) the GPR recovers a known function and
+its predictive variance shrinks near training points; (iv) the acquisition
+functions match their analytic forms; and (v) the BO loop finds the minimum of
+a synthetic two-dimensional quadratic function within a fixed budget and
+returns the argmin as its final recommendation. All tests use a fixed random
+seed, so the results are reproducible.
+
+% main paper text 
+
+\section{Results}
+\label{sec:results}
+
+\subsection{The training set}
+
+The calculations in this work use the training set provided with the project:
+25 configurations of the model graphite--lithium cell, each containing 48 C and
+8 Li atoms, together with their intercalation energies $y$ defined by
+Eq.~\eqref{eq:y}. Every configuration is mapped to a 144-dimensional pooled
+SOAP vector by Eq.~\eqref{eq:avgsoap}; the construction of this vector is
+illustrated in Fig.~\ref{fig:soap}. Table~\ref{tab:dataset} summarises the
+set.
+
+\begin{table}[t]
+  \centering
+  \caption{Summary of the training set used in this work. Distances are
+  Euclidean distances between pooled SOAP vectors.}
+  \label{tab:dataset}
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Quantity & Value \\
+    \midrule
+    Configurations & 25 \\
+    Distinct configurations & 23 \\
+    Distinct energies & 18 \\
+    Host / intercalant atoms per cell & 48 C / 8 Li \\
+    Descriptor dimension & 144 \\
+    Energy range & $-0.0718$ to $0.1250$~eV \\
+    Energy span & 0.197~eV \\
+    Mean $\pm$ std of $y$ & $-0.0385 \pm 0.0508$~eV \\
+    Median pairwise distance & 4.53 \\
+    Variance explained by PC 1 / PC 2 & 96.7\,\% / 3.2\,\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Two features of the set are relevant for the interpretation of everything that
+follows. First, the set is not fully distinct: configurations 1, 8 and 14 have
+identical pooled descriptors (pairwise distance $4\times10^{-8}$) and identical
+energies, so 25 files correspond to 23 distinct structures and 18 distinct
+energy values. Second, the descriptor cloud is strongly anisotropic: a
+principal-component analysis of the pooled vectors assigns 96.7\,\% of the
+variance to the first component and 3.2\,\% to the second
+(Fig.~\ref{fig:dataset}a), and the matrix of pairwise distances
+(Fig.~\ref{fig:dataset}b) shows a single compact group of structures together
+with the near-zero block formed by the three identical configurations.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_dataset}
+  \caption{Structure of the training set in pooled SOAP space.
+  (a) Principal-component projection of the 25 pooled vectors, coloured by the
+  intercalation energy $y$; the three identical configurations (1, 8 and 14)
+  are circled. (b) Matrix of pairwise Euclidean distances
+  $\|\mathbf{x}(A)-\mathbf{x}(B)\|$ between pooled vectors. The first two
+  principal components capture 96.7\,\% and 3.2\,\% of the variance,
+  respectively.}
+  \label{fig:dataset}
+\end{figure*}
+
+The set is therefore sufficient to fix the data layout, to exercise every
+component of the pipeline, and to verify that the descriptor is computed
+consistently, but it is small and low-variance. In particular, it does not
+support a comparative ranking of surrogate models, and no such ranking is
+reported here. The consequences for model selection are discussed in
+Sec.~\ref{sec:discussion}.
+
+\subsection{Closed-loop mechanics check}
+
+To verify that the production loop of Sec.~\ref{sec:method} executes correctly
+before any DFT evaluation is attempted, the loop was run with a lookup oracle:
+the objective at a queried configuration is read from the provided training
+set instead of being computed with DFT. The run covers all seven kernels and
+all three acquisition functions (EI, PI, UCB), starts from five configurations
+and adds one query per iteration for a budget of ten queries.
+
+All 21 kernel--acquisition combinations complete without error, the training
+set grows by one row per iteration, and the bookkeeping of the best energy seen
+so far is monotone. In every run the final recommendation coincides with the
+lowest-energy configuration of the provided set. This outcome is a direct
+consequence of the lookup oracle, which can only return energies of structures
+already present in the set; the run therefore validates the mechanics of the
+loop (candidate scoring, acquisition maximisation, structure writing, energy
+bookkeeping and refitting) and not the accuracy of the surrogate. The
+recommended configuration is shown in Fig.~\ref{fig:best}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig_best_config}
+  \caption{Configuration recommended by the closed-loop run: 48 C atoms
+  (grey) and 8 Li atoms (green) in the simulation cell, shown from two
+  viewpoints. The structure is the lowest-energy configuration of the provided
+  training set, as expected for a lookup oracle.}
+  \label{fig:best}
+\end{figure}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Choice of the covariance kernel}
+
+The covariance kernel is the component of the surrogate that encodes prior
+knowledge about the objective, and different kernels correspond to different
+assumptions about how the intercalation energy varies with the local
+environment of the Li atoms. Because positive semidefinite kernels are closed
+under addition and multiplication \cite{duvenaud2013_composition}, a kernel can
+be assembled from simpler ones, each contributing a distinct inductive bias.
+Table~\ref{tab:kernels} summarises the families considered in this work, the
+assumption each of them makes, the settings in which they are usually
+employed, and how that assumption relates to the present problem.
+
+\begin{table*}[t]
+  \centering
+  \caption{Covariance kernels considered in this work: the inductive bias each
+  one imposes, the settings in which it is usually employed, and its relation
+  to the matrix--intercalant problem. The table is a methodological comparison
+  based on the literature; no empirical ranking is implied.}
+  \label{tab:kernels}
+  \small
+  \begin{tabular}{@{}p{0.13\textwidth}p{0.24\textwidth}p{0.24\textwidth}p{0.29\textwidth}@{}}
+    \toprule
+    Kernel & Form and inductive bias & Typical use & Relation to the present task \\
+    \midrule
+    RBF (SE) & $\exp(-r^2/2\ell^2)$; infinitely differentiable, single length
+      scale & smooth, densely sampled responses; default baseline
+      \cite{seeger2004_gpr} & the energy is smooth in the atomic positions, but
+      infinite differentiability is a stronger assumption than the physics
+      requires \\
+    Mat\'ern 5/2 & twice differentiable; finite smoothness & surrogate
+      potential-energy surfaces in atomistic machine learning
+      \cite{bartok2013_soap,behler2011_acsf} & matches the smoothness of a
+      relaxed energy landscape and is the usual choice for this class of
+      problems \\
+    Mat\'ern 3/2 & once differentiable; rougher realisations & landscapes with
+      kinks or abrupt changes & the map from positions to the pooled descriptor
+      is not smooth at permutation boundaries, which favours a rougher prior \\
+    Linear & $\mathbf{x}^\top\mathbf{x}'/\sigma^2$; linear trend, no length
+      scale & data with a global linear trend; linear extrapolation
+      \cite{duvenaud2013_composition} & captures a systematic dependence on
+      composition or coverage, which becomes relevant when the number of
+      intercalated atoms varies \\
+    Rational quadratic & scale mixture of RBF kernels with different length
+      scales & responses with several characteristic length scales
+      \cite{duvenaud2013_composition} & the environment of a Li atom combines
+      short-range in-plane coordination with longer-range interlayer
+      arrangement \\
+    RBF $+$ Linear & sum of a smooth and a linear term & trend plus smooth
+      local variation \cite{duvenaud2013_composition} & separates a global
+      trend in $y$ from the local relaxation around the intercalant \\
+    RBF $\times$ Linear & product; smoothness modulated by position & responses
+      whose variability changes across the input space
+      \cite{duvenaud2013_composition} & the sensitivity of $y$ to the
+      environment may itself depend on where the configuration lies in
+      descriptor space \\
+    Hybrid SOAP $+$ Coulomb & $(1-\delta)K_{\mathrm{SOAP}}+\delta
+      K_{\mathrm{Coulomb}}$, Eq.~\eqref{eq:hybrid} & combining local and global
+      structural descriptors in disordered systems
+      \cite{shuaib2025_multikernel,lei2016_lmkl} & the Coulomb term adds
+      information about the long-range arrangement of the intercalant, which a
+      SOAP descriptor with $r_{\mathrm{cut}}=5.0$~\AA{} does not resolve \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+Three considerations follow from this comparison. First, the smoothness
+assumption is the decisive one: the Mat\'ern family is the natural default for
+energy landscapes, while the RBF kernel is the limiting case of infinite
+smoothness and the linear kernel is the opposite limit of a purely global
+trend. Second, compositional kernels are not an arbitrary embellishment but a
+way of expressing two physically distinct contributions at once, a global trend
+and a local variation, which is why the sum and the product of RBF and linear
+kernels are standard constructions \cite{duvenaud2013_composition}. Third, the
+hybrid kernel addresses a limitation of the descriptor itself: a finite cutoff
+truncates the range over which the local environment is described, and a
+complementary global fingerprint restores part of the missing long-range
+information \cite{shuaib2025_multikernel}. Multiple-kernel learning provides a
+principled way of weighting such contributions instead of selecting one of them
+\cite{lei2016_lmkl}.
+
+The comparison in Table~\ref{tab:kernels} is a statement about the assumptions
+built into each kernel, not about their performance on the present data. With
+25 configurations, 18 distinct energies and a descriptor cloud dominated by a
+single principal direction (Sec.~\ref{sec:results}), the training set cannot
+separate these assumptions empirically. The comparison therefore defines the
+protocol that the production loop will use once DFT energies become available,
+rather than a conclusion of this work.
+
+\subsection{Scope and limitations}
+
+The present results are limited in several respects, which we state explicitly.
+
+\begin{enumerate}
+  \item \textbf{No DFT evaluation was performed.} The production loop is
+        implemented and deployed for a cluster with VASP, but its DFT stage has
+        not been executed. All statements about the loop concern its mechanics,
+        not its physical output.
+  \item \textbf{The training set is small and partly degenerate.} It contains
+        25 files but 23 distinct structures and 18 distinct energies, and three
+        configurations are identical. A random $K$-fold split would place
+        identical structures in the training and the test fold, so any
+        cross-validation score computed in this way would be optimistic; a
+        grouped split that keeps identical and near-identical structures
+        together is required.
+  \item \textbf{Hyperparameter optimisation is not informative on this set.}
+        For several kernels the optimisation of the marginal likelihood
+        terminates at the bounds of the search box, so the fitted
+        hyperparameters should not be given a physical interpretation.
+  \item \textbf{The number of intercalated atoms is fixed.} All configurations
+        contain eight Li atoms. The descriptor of Eq.~\eqref{eq:avgsoap} is
+        defined for a variable number of atoms, but the data do not probe
+        composition or coverage effects, and the linear component of the
+        compositional kernels therefore has nothing to act on.
+  \item \textbf{The descriptor has a finite range.} With
+        $r_{\mathrm{cut}}=5.0$~\AA{} the SOAP power spectrum describes the
+        first few coordination shells; longer-range electrostatic arrangement
+        enters only through the optional Coulomb term of
+        Eq.~\eqref{eq:hybrid}.
+  \item \textbf{Single random seed.} All reported runs use a fixed seed, which
+        makes them reproducible but does not quantify run-to-run variability.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have formulated the search for the lowest-energy matrix--intercalant
+configuration as Bayesian optimisation over a fixed-length descriptor space
+built from the average SOAP power spectrum of the intercalant atoms, and we
+have described a production active-learning loop in which candidate
+configurations are generated in the simulation cell, scored with a Gaussian
+process surrogate, and evaluated with DFT. The pipeline is implemented as a
+self-contained code base with a unit-test suite covering the descriptor
+invariance, the kernel properties, the Gaussian process, the acquisition
+functions and the optimisation loop, and the loop itself is exercised
+end-to-end with a lookup oracle on the provided training set. The training set
+available at this stage is sufficient to fix the data layout and to validate
+the implementation, but not to discriminate between surrogate models; the
+comparison of kernels is therefore presented as a methodological analysis of
+their inductive biases and as a protocol for the DFT stage. The immediate next
+step is to execute the production loop on a cluster with VASP, which requires
+the reference energies of the bare host and of an isolated intercalant atom.
+
+\section{Data and code availability}
+
+The code, the training set and the scripts that regenerate every table and
+figure of this paper are contained in the project repository. The training set
+and the result tables are regenerated by \texttt{python src/run\_all.py}, the
+figures by \texttt{python src/make\_paper\_figures.py}, and the verification
+suite by \texttt{python -m pytest tests/ -q}. The deployment package for the
+DFT stage, including the SLURM submission script, is provided in
+\texttt{to\_cluster/}.
+
+
+
+
+\clearpage
+\def\bibsection{\section*{References}} 
+\putbib[lib]
+\end{bibunit}
+
+\end{document}
+
