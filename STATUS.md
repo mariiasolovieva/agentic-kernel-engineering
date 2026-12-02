@@ -97,6 +97,21 @@
 - User must fill in on the cluster: POTCARs (`potcars/`), `--host-energy` and
   `--int-atom-energy` reference values, SLURM paths, VASP module names.
 
+## Structure check: CONTCAR_conf0 (2026-12-02)
+- `data/structures/CONTCAR_conf0` = C48Li8 = LiC6, stage-1. 2 graphene layers
+  (24 C each, z~0.25/0.75), 2 Li layers (4 each, z=0.0/0.5), Li exactly
+  mid-gallery (dz=1.889 A), interlayer spacing 3.778 A. C-C 1.422-1.434 A.
+- Li-C min 2.215 A / mean 2.321 A (ideal hollow in this cell = 2.365 A).
+  Li-Li min 2.825 A / mean 3.545 A (ideal LiC6 = 4.26 A, bulk Li = 3.04 A).
+- Cause: Li0 and Li2 sit off-hollow (~0.3 A toward a C-C bond midpoint,
+  in-plane NN 1.12 A vs 1.42 A) and are 2.825/2.850 A from Li7.
+- Not an outlier: all 25 configs have rmin_LC 2.21-2.24, rmin_LL 2.76-2.84;
+  24/25 have exactly 2/8 off-hollow Li. Only conf12/conf16 are duplicates.
+- No atomic overlap (2.215 > covalent sum Li+C = 2.04 A). Open question:
+  whether these CONTCARs are DFT-relaxed (custom header `i2a=[C,Li] ; _start0`).
+- Note: `src/config_generator.py` rmin=1.45 / rmin_insrt=1.34 are far below
+  observed 2.2/2.8 -> they do not enforce anything physical.
+
 ## Next
 - (optional) run the battle loop on a cluster with real VASP (needs host_energy
   and int_atom_energy reference values).

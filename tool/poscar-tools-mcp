@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Launcher for MCP server `poscar-tools`.
+# Lives in tool/ in the repo; when copied to $AGENT_DIR/bin/ it will exec
+# the tool source from $AGENT_DIR/src/poscar_check_mcp.py.
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec python3 "$DIR/../src/poscar_check_mcp.py" "$@"

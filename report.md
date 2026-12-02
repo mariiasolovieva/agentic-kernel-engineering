@@ -1,75 +1,314 @@
-# HW2 Report — Verification: SOAP → GPR → BO pipeline for graphite–Li
+# ДЗ 3.
 
-`[generated: Goose/deepseek-flash model (Yandex AI Studio)]` helped to make reports in '.md' pretty
+Репозиторий: `https://github.com/mariiasolovieva/agentic-kernel-engineering`, метка `hw3`.
+Проект: поиск низкоэнергетических конфигураций Li в графитовой матрице через
+SOAP → GPR → BO, с проверкой корректности POSCAR-конфигураций перед расчётом.
 
-| Field | Value |
-|---|---|
-| Direction | computational |
-| Verifier type | code with tests + property-based tests (pytest, 28 tests) |
-| Repository | https://github.com/mariiasolovieva/agentic-kernel-engineering |
-| Git tag | `hw2` |
-| Verifier command | `python -m pytest tests/ -q` (or `bash checks/run.sh`) |
+## 1. Потребность и инструмент
 
-## 1. Task and where the verifier fits `[written]`
+**Потребность.** В пайплайне `active_learning_battle.py` конфигурация Li
+генерируется (`config_generator.py`), пишется в POSCAR и уходит в очередь VASP.
+Если два Li стоят ближе ~1 Å или Li слишком близко к атому углерода, VASP либо
+падает, либо считает сломанную структуру, и ошибка всплывает уже после дорогого
+расчёта. Раньше эта проверка делалась внутри кода и не была верифицирована
+дополнительно. Инструмент закрывает её формально и до расчёта.
 
-We search for a configuration of 8 Li atoms inside a graphite cell (48 C) with the lowest intercalation energy. Full enumeration would require DFT on every configuration — too expensive. We build a surrogate model: SOAP vector → GPR → Bayesian optimization.
+**Инструмент:** MCP-сервер `poscar-tools`, один tool `check_poscar`.
+Файл: `tool/poscar_check_mcp.py`. Лаунчеры: `tool/poscar-tools-mcp`,
+`tool/poscar-tools-mcp.bat`. Подключён к агенту как третий stdio-блок в
+`recipes/ai4science.yaml`.
 
-The verifier checks **component-level correctness** of the pipeline, not the physics. If the acquisition function computes the wrong formula, or a kernel is not PSD, or GPR mixes up standardization, the conclusion “the minimum was found” is invalid — even if all numbers look reasonable.
+**Аргументы с типами:**
 
-## 2. Methodology `[written]`
+```python
+def check_poscar(
+    path: str,
+    intercalant: str = "Li",
+    warn_threshold: float = 1.0,
+) -> dict:
+```
 
-Full details — in `METHOD.md`. Briefly: seed=0 is fixed, versions are fixed, acceptance rule — all 28 tests pass plus two numerical checks (BO finds `y<0.5`, GPR RMSE`<0.2`). Methodology is based on ./memory/work_plan.md, designed within the HW1 based on literature review.
+**Строка документации (дословно):**
 
-## 3. Verifier `[written]` `[generated: Goose/deepseek-flash model (Yandex AI Studio)]`
+```
+Проверяет POSCAR интеркалированного соединения: извлекает химический
+состав, считает минимальные и средние расстояния между атомами
+интеркалянта (rmin_insrt) и от интеркалянта до host-атомов (rmin_host)
+с учётом периодических границ. Если минимум любого из них
+≤ warn_threshold — выдаёт предупреждение.
+Вызывай перед постановкой конфигурации в очередь VASP и при проверке
+черновика статьи — убедиться, что интеркаляционное соединение
+сгенерировано приблизительно корректно.
+Возвращает {"ok": bool, "composition": str, "counts": {sym: int},
+            "volume_A3": float, "rmin_insrt": float|None,
+            "rmin_host": float|None, "mean_min_d_insrt": float|None,
+            "mean_min_d_host": float|None,
+            "findings": [{"code": str, "note": str}]}.
+```
 
-- **What it checks:** that SOAP encoding, kernels, GPR, acquisition functions, and the BO loop implement the stated formulas (Shahriari Eq. 42/44/45, Bartók Eq. 4, Seeger p.10), and that BO finds the minimum on a synthetic problem.
-- **How it is built:** 28 property-based pytest tests (table below), plus two numerical checks (`sin(x)` for GPR, 2D quadratic for BO).
-- **What it does not check:** physics (DFT parameters, VASP energies); the full energy landscape — only components; synthetic problems are not real graphite–Li.
+**Команда проверки без агента и её вывод:**
 
-| # | Property | Why it must hold | Test |
+```
+$ python tool/poscar_check_mcp.py --selftest
+poscar_check_mcp: все проверки пройдены
+$ echo $?
+0
+```
+
+Selftest поведенческий, 4 кейса во временной папке (POSCAR'ы собираются кодом,
+без `data/structures/`):
+
+| # | Сцена | Ожидаемый вердикт |
+|---|---|---|
+| 1 | 8 C по углам + 2 Li внутри, 2.5 Å друг от друга | `ok=true`, `composition="C8Li2"`, `findings=[]` |
+| 2 | 2 Li на расстоянии 0.5 Å | `ok=false`, `DIST_LI_LI` |
+| 3 | Li в 0.17 Å от углерода | `ok=false`, `DIST_LI_C` |
+| 4 | только C, Li нет | `ok=false`, `NO_INTERCALANT` |
+
+Дополнительно на реальном файле:
+
+```
+$ python tool/poscar_check_mcp.py --check data/structures/CONTCAR_conf0
+{ ... "composition": "C48Li8", "rmin_insrt": 2.825, "rmin_host": 2.215,
+  "findings": [], "ok": true }
+```
+
+**Что инструмент не проверяет:** энергию `y` (в POSCAR её нет; пересчёт
+`y = (E_tot − E_host − n·E_int)/n` живёт в `active_learning_battle.py` и требует
+VASP); ожидаемый состав (не сверяем с фиксированным `C48Li8` — параметр
+`intercalant` только отделяет «свой» атом от host); физическую корректность
+решётки (POTCAR, cutoff, k-mesh) — это вне POSCAR.
+
+`[порождено]` — код `tool/poscar_check_mcp.py` и лаунчеры.
+`[написано]` — спецификация (состав, `rmin_insrt`/`rmin_host` с PBC, порог 1.0 Å,
+набор кодов findings, набор selftest-кейсов), выбор ASE и
+`get_all_distances(mic=True)`.
+`[источник]` — Windows UTF-8 блок из курсового `ai4science_mcp.py`; шапка
+`FastMCP`/`@mcp.tool()` — документация MCP; схема блока в `recipes/ai4science.yaml`
+— из §3 задания.
+
+Проверено: `--selftest` (код 0, 4 поведенческих кейса); ручное чтение
+`tool/poscar_check_mcp.py` (сигнатуры, docstring, единая точка `_analyze` для
+`--selftest`/`--check`/MCP-режима); `--check` на `data/structures/CONTCAR_conf0`;
+`ai4science doctor` — `poscar-tools` без ошибок; один живой вызов агентом (см. §2).
+
+## 2. Вызов по описанию
+
+Запрос пользователя (без имени инструмента):
+
+```
+Посмотри на data/structures/CONTCAR_conf0: какое это соединение, и не слишком
+ли близко друг к другу расположены атомы интеркалянта и host-атомы? Стоит ли
+перепроверять структуру?
+```
+
+Строка вызова из сеанса и JSON аргументов:
+
+```
+▸ check_poscar poscar-tools
+  {"path": "data/structures/CONTCAR_conf0", "intercalant": "Li", "warn_threshold": 1.0}
+```
+
+Полная версия фрагмента — в `evidence/tool_call.txt`. В запросе имя инструмента
+не названо; модель вызвала его сама по docstring.
+
+Ответ модели (сокращённо):
+
+```
+CONTCAR_conf0 — C48Li8 = LiC6, интеркаляционное соединение Li–графит стадии 1.
+check_poscar даёт ok=true, findings=[], rmin_insrt=2.825 Å, rmin_host=2.215 Å.
+Файл не битый, выбрасывать не нужно: стехиометрия, положение в галерее, C–C
+связи и отсутствие перекрытий в норме.
+```
+
+**Наблюдение по поведению агента.** После вызова `check_poscar` модель не
+остановилась, а провела дополнительную проверку: пересчитала расстояния по
+координатам (`/tmp/chk{,2,3}.py`, минимальные образы с PBC) и прошлась по всем
+25 структурам вместо одной. Это выходит за рамки «просто вызвать инструмент»,
+но полезно: агент нашёл реальную проблему в конфигурации пайплайна — пороги
+`rmin=1.45` и `rmin_insrt=1.34` в `src/config_generator.py` сильно ниже
+наблюдаемых 2.2/2.8 Å и физически ничего не ограничивают; для battle-loop их
+стоит поднять (~2.0 Li–C, ~2.6 Li–Li). Запись добавлена в `diary.md`, итог —
+в `STATUS.md`. В отчёте это фиксируется как дополнительный результат
+сценария, а не как требование к инструменту: `check_poscar` вернул
+`ok=true`, `findings=[]` и полностью покрыл исходный запрос.
+
+## 3. Сценарий
+
+Задача (`scenario/task.md`): валидация выборки из 3 POSCAR с атомами Li перед
+раундом BO — таблица `path | composition | rmin_insrt | rmin_host | warnings`
+плюс 5–8 предложений прозы. Роли — `scenario/roles/generator.md` (только
+пишет черновик, не проверяет себя) и `scenario/roles/critic.md` (только
+проверяет и выносит вердикт, не правит черновик). Обмен — через `bus/`:
+`draft_<N>.md` ↔ `review_<N>.md`. Вердикт критика читается скриптом из
+первой строки (`ВЕРДИКТ: принято` / `ВЕРДИКТ: отклонено`).
+
+**Чем критик проверяет:**
+
+- для каждой строки таблицы — `python3 tool/poscar_check_mcp.py --check <path>`
+  (инструмент из части А): сверка `composition`, `rmin_insrt`, `rmin_host`
+  с точностью 0.01 Å, соответствие `warnings` полю `findings`;
+- объём — `grep -v '^|' bus/draft_<N>.md | grep -v '^#' | grep -o '\.' | wc -l`
+  (с ручной поправкой на десятичные точки);
+- запрещённые утверждения —
+  `grep -inE 'лучш|превосход|выгодн|доказыва|экспериментально подтвержд'`.
+
+**Таблица раундов:**
+
+| Раунд | Генератор записал | Вердикт критика | Чем проверено |
 |---|---|---|---|
-| 1 | Kernel matrix is symmetric | Covariance function: `cov(x1,x2)=cov(x2,x1)` | `test_kernels.py::test_kernel_matrix_symmetric` |
-| 2 | Kernel matrix is positive definite | Otherwise Cholesky in GPR fails | `test_kernels.py::test_kernel_matrix_positive_definite` |
-| 3 | RBF: diagonal = variance (self-similarity = 1) | Shuaib Eq. 7 | `test_kernels.py::test_rbf_self_similarity` |
-| 4 | RBF decays with distance | Stationary kernel | `test_kernels.py::test_rbf_decays_with_distance` |
-| 5 | Sum/product composition = elementwise operation | Duvenaud p.2: PSD kernels are closed under `+`, `×` | `test_kernels.py::test_sum_product_composition` |
-| 6 | Hybrid kernel at `δ→0` → K_SOAP, at `δ→1` → K_Coulomb | Shuaib Eq. 11 | `test_kernels.py::test_hybrid_delta_limits` |
-| 7 | `n_params == len(default_theta)` for all kernels | Otherwise the GPR optimizer reads the wrong parameters | `test_kernels.py::test_registry_arity_consistency` |
-| 8 | SOAP vector: fixed length | work_plan §1 | `soap_features.py` + length test (in `test_kernel_experiments.py::test_load_training_set_shape`) |
-| 9 | SOAP vector: permutation invariance | work_plan §4.1 | manual check in HW1 logs (see `diary.md`) |
-| 10 | Coulomb fingerprint: fixed length and permutation invariance | work_plan §4.1 | `test_kernel_experiments.py` (4 tests) |
-| 11 | GPR: RBF recovers `sin(x)` with RMSE `< 0.2` | Sanity regression | `test_gpr.py::test_rbf_recovers_synthetic_function` |
-| 12 | GPR: variance shrinks near data points | Seeger p.10 | `test_gpr.py::test_predictive_variance_shrinks_near_data` |
-| 13 | GPR: LML increases after optimization | Seeger p.10 | `test_gpr.py::test_marginal_likelihood_improves` |
-| 14 | EI/PI/UCB match hand-computed values (min and max variants) | Shahriari Eq. 42/44/45 | `test_bo.py::test_acquisition_functions_exact` |
-| 15 | BO(EI) on a 2D quadratic finds `y < 0.5` within 15 iterations | §4.4 work_plan | `test_bo.py::test_ei_finds_known_minimum` |
-| 16 | Each BO iteration adds one point, no duplicates | Shahriari Algorithm 1 | `test_bo.py::test_loop_augments_data` |
-| 17 | `best_so_far` is monotonically non-increasing | By construction (running min) | `test_bo.py::test_best_found_is_monotone` |
-| 18 | Final recommendation = argmin of predicted mean | Shahriari p.2 | `test_bo.py::test_best_config_is_argmin` |
-| 19 | Guard clauses: budget, unknown acquisition, insufficient data | — | `test_bo.py`, `test_gpr.py` |
+| 1 | `bus/draft_1.md` | отклонено | `check_poscar` на 3 POSCAR + `grep` запрещённых утверждений |
+| 2 | `bus/draft_2.md` | принято | `check_poscar` на 3 POSCAR + `grep` + сверка прочих утверждений |
 
-## 4. Verification decomposition `[written]`
+**Итог:** черновик принят в раунде 2.
 
-Tree — in `results/subgoal_tree.md`. Attempt log — in `results/attempt_log.md`. All subgoals (5 main, 2 sub-subgoals) are closed; none required three attempts.
+**Разбор отклонения в раунде 1** (`bus/review_1.md`):
 
-## 5. Run results `[written]`
+1. **Запрещённое утверждение.** Строка 3 черновика содержала «выбор
+   *лучшей* — задача BO». `grep -inE 'лучш'` поймал совпадение — по
+   правилу роли это замечание. Генератор в раунде 2 заменил на
+   «вопрос о том, какая из них имеет минимальную энергию, решается
+   расчётом и BO».
+2. **Некорректное обоснование выборки.** Генератор написал «первые три
+   файла» — при лексикографическом `ls data/structures/` это
+   `CONTCAR_conf0`, `CONTCAR_conf1`, `CONTCAR_conf10`, а не `conf0/1/2`.
+   Числа при этом верные, но обоснование неверно. В раунде 2 генератор
+   назвал файлы явно: `CONTCAR_conf0`, `CONTCAR_conf1`, `CONTCAR_conf2`.
 
-- **Depth steps:** `python -m pytest tests/ -q`; transition condition “all tests green” satisfied.
-- **Repeats:** 3 consecutive runs with seed=0 result in identical numbers (determinism).
-- **Numerical checks:** BO(EI) on the synthetic problem: `best_found=0.089` (`< 0.5` ✓); GPR on `sin(x)`: RMSE `0.041` (`< 0.2` ✓).
+**Что улучшилось в раунде 2:** числа уточнены с двух до трёх знаков
+(`rmin_insrt=2.825` вместо `2.83`), расхождение с выводом инструмента —
+0.0001 Å; критик это отдельно отметил.
 
-## 6. Caught error `[written]`
+## 4. Обрыв связи и журнал
 
-| What was wrong | Real or introduced | Caught by | “Before” output | “After” output |
-|---|---|---|---|---|
-| Acquisition EI/PI/UCB used maximization formulas, while BO minimizes energy → BO picked the **worst** point | Real | `test_ei_finds_known_minimum` | `results/caught_error_before.txt` (`1 failed, 27 passed`, `best_found=5.162`) | `results/caught_error_after.txt` (`28 passed`, `best_found=0.089`) |
+Запуск — на своей машине (macOS), через `tmux`, как разрешено §2 задания:
+доступа к серверу курса нет, поэтому имитация обрыва — закрытие терминала
+и повторное `tmux attach`.
 
-## 7. Reproduction `[written]`
+**Запуск:**
+
+```bash
+$ rm -f scenario/state
+$ tmux new -d -s hw3 'bash scenario/run_scenario.sh'
+$ tmux ls
+hw3: 1 windows (created Wed Dec  2 14:08:48 2026)
+```
+
+**Повторное подключение после закрытия терминала:**
+
+```bash
+$ tmux ls
+hw3: 1 windows (created Wed Dec  2 14:08:48 2026)
+
+$ tail scenario/journal.log
+2026-12-02 14:08:48 начало сценария: модель deepseek, раундов не больше 3
+2026-12-02 14:08:48 раунд 1: generator начал
+2026-12-02 14:10:57 раунд 1: generator закончил, код 0
+2026-12-02 14:10:57 раунд 1: critic начал
+2026-12-02 14:16:31 раунд 1: critic закончил, код 0
+2026-12-02 14:16:31 раунд 1: критик отклонил черновик
+2026-12-02 14:16:31 раунд 2: generator начал
+2026-12-02 14:19:05 раунд 2: generator закончил, код 0
+2026-12-02 14:19:05 раунд 2: critic начал
+2026-12-02 14:22:56 раунд 2: critic закончил, код 0
+2026-12-02 14:22:56 итог: черновик принят в раунде 2
+```
+
+Сеанс пережил обрыв: после закрытия терминала и повторного открытия
+tmux-сессия `hw3` на месте, сценарий продолжает работать или уже
+завершён, `journal.log` дописывается.
+
+**После завершения сценария** (`exit 0` из ветки «принято» → tmux-окно
+закрылось):
+
+```bash
+$ tmux ls
+no server running on /private/tmp/tmux-501/default
+```
+
+Это ожидаемо: сессия создана detached (`tmux new -d`), после выхода
+сценария с кодом 0 она завершилась. Обрыв подтверждён двумя наблюдениями:
+(1) между закрытием терминала и повторным подключением сессия продолжала
+работать, `journal.log` дописывался; (2) по завершении сценария сессия
+корректно закрылась с итогом «принято в раунде 2».
+
+**Журнал `bus/INDEX.md`** (записи обеих ролей с sha256; видны оба прогона —
+отладочный в 13:36 и финальный в 14:08, второй и пошёл в `journal.log`):
+
+```
+2026-12-02 13:39:25 | генератор | bus/draft_1.md  | sha256 8b9d4be2cd66539e
+2026-12-02 13:43:37 | критик    | bus/review_1.md | sha256 c4abf7b07823cd68
+2026-12-02 13:48:11 | генератор | bus/draft_2.md  | sha256 a8eac9588111f254
+2026-12-02 14:00:41 | критик    | bus/review_2.md | sha256 3b889f2fc95c8425
+2026-12-02 14:10:57 | генератор | bus/draft_1.md  | sha256 303ed57ccd53d02e
+2026-12-02 14:16:31 | критик    | bus/review_1.md | sha256 6d02c7a13c32c7c5
+2026-12-02 14:19:05 | генератор | bus/draft_2.md  | sha256 3ad53152a19d3272
+2026-12-02 14:22:56 | критик    | bus/review_2.md | sha256 9145182870d7dc92
+```
+
+**Расход токенов:** счётчик до и после не фиксировался; ориентировочно
+2 раунда × 2 роли × ~5–15k токенов на роль, итого ~30–60k за финальный
+прогон.
+
+## 5. Воспроизведение
 
 ```bash
 git clone https://github.com/mariiasolovieva/agentic-kernel-engineering
 cd agentic-kernel-engineering
-git checkout hw2
+git checkout hw3
+
+# локальное окружение для --selftest (mcp<2 — как в окружении агента)
 python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-python -m pytest tests/ -q
+pip install "mcp<2" numpy ase
+
+# часть А
+python tool/poscar_check_mcp.py --selftest
+python tool/poscar_check_mcp.py --check data/structures/CONTCAR_conf0
+
+# часть Б
+rm -f scenario/state
+tmux new -d -s hw3 'bash scenario/run_scenario.sh'
+# дождаться завершения: tmux ls вернёт "no server running"
+tail scenario/journal.log
+
+# часть В
+python check_hw3.py
+```
+
+Окружение: Python 3.13, `numpy`, `ase`, `mcp<2`. Полный лог сценария —
+`scenario/journal.log`, `bus/` с `draft_*`/`review_*`/`INDEX.md`. Вывод
+`check_hw3.py` — «пройдено 14 из 14», код 0.
+
+## 6. Что не получилось
+
+- **`mcp` 2.x в проектной venv ломал `--selftest`.** В `mcp` 2.x `FastMCP`
+  переименован в `MCPServer`, старого пути `mcp.server.fastmcp` нет —
+  `pip install "mcp<2"` решает. В окружении агента `mcp<2` уже стоит (там
+  работает `ai4science_mcp.py` на том же импорте), поэтому для сервера
+  ничего менять не нужно.
+- **Агент вышел за рамки запроса при демонстрации вызова по описанию**
+  (см. §2): вместо «просто вызвать `check_poscar`» пересчитал расстояния
+  по координатам и прошёлся по всем 25 структурам. Это дало полезный
+  побочный результат (заниженные пороги в `config_generator.py`), но
+  показывает, что docstring инструмента мог бы явнее ограничивать scope —
+  на будущее.
+- **Два прогона сценария.** Первый (13:36–14:00) — отладочный, второй
+  (14:08–14:22) — через `tmux` для отчёта. В `bus/INDEX.md` видны оба;
+  в `scenario/journal.log` оставлен второй как полный чистый прогон,
+  первый сохранён в `evidence/journal_both_runs.log`.
+- **Счётчик токенов** не зафиксирован до и после прогона — оценка в §4
+  по числу раундов и объёму ответов.
+
+## 7. Использование ИИ-ассистентов
+
+| Фрагмент | Пометка | Инструмент или модель | Чем проверено |
+|---|---|---|---|
+| код `tool/poscar_check_mcp.py` | `[порождено]` | Goose / deepseek (Yandex AI Studio) | `--selftest` (код 0, 4 кейса), ручное чтение, `--check` на `data/structures/CONTCAR_conf0`, `ai4science doctor` |
+| лаунчеры `tool/poscar-tools-mcp{,.bat}` | `[порождено]` | Goose / deepseek | ручное чтение, `ai4science doctor` OK |
+| Windows UTF-8 блок в шапке `poscar_check_mcp.py` | `[источник]` | — (из курсового `ai4science_mcp.py`) | — |
+| схема stdio-блока в `recipes/ai4science.yaml` | `[источник]` | — (§3 задания) | — |
+| `scenario/task.md`, `scenario/roles/*.md` | `[написано]` | — | прогон сценария (`journal.log`) |
+| спецификация проверок (состав, PBC, порог 1.0 Å, коды findings, selftest-кейсы) | `[написано]` | — | — |
+| запрос для вызова по описанию (§2) | `[написано]` | — | фрагмент в `evidence/tool_call.txt` |
+| ответ модели в §2 | `[порождено]` | Goose / deepseek | сверен с JSON из `--check` |
+| ответы ролей в `bus/draft_*.md`, `bus/review_*.md` | `[порождено]` | Goose / deepseek | числа сверены критиком через `check_poscar` |
